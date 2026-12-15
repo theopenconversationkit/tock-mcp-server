@@ -10,27 +10,84 @@ import (
 	"net/http"
 	"net/textproto"
 	"strings"
+	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/theopenconversationkit/tock-mcp-server/config"
 )
 
+// maxDebugBodyLength limits the size of request/response bodies written to debug logs.
+const maxDebugBodyLength = 4096
+
 // Client wraps an HTTP client and the Tock connection configuration.
 type Client struct {
-	cfg  config.TockConfig
-	http *http.Client
+	cfg          config.TockConfig
+	http         *http.Client
+	debug        bool
+	errCounter   metric.Int64Counter
+	durationHist metric.Float64Histogram
 }
 
 // NewClient creates a Client ready to query the given Tock configuration.
-func NewClient(cfg config.TockConfig) *Client {
-	return &Client{cfg: cfg, http: &http.Client{Timeout: cfg.Timeout}}
+// When debug is true, HTTP requests and responses are logged.
+func NewClient(cfg config.TockConfig, debug bool) *Client {
+	meter := otel.Meter("github.com/theopenconversationkit/tock-mcp-server/tock")
+	errCounter, _ := meter.Int64Counter(
+		"tock.http.client.errors",
+		metric.WithDescription("Number of failed HTTP requests to the Tock web-connector."),
+	)
+	durationHist, _ := meter.Float64Histogram(
+		"tock.http.client.request.duration",
+		metric.WithUnit("s"),
+		metric.WithDescription("Duration of HTTP requests to the Tock web-connector."),
+	)
+	return &Client{
+		cfg:          cfg,
+		debug:        debug,
+		errCounter:   errCounter,
+		durationHist: durationHist,
+		http: &http.Client{
+			Timeout:   cfg.Timeout,
+			Transport: otelhttp.NewTransport(http.DefaultTransport),
+		},
+	}
+}
+
+// truncateForLog returns s truncated to maxDebugBodyLength bytes for safe logging.
+func truncateForLog(s string) string {
+	if len(s) <= maxDebugBodyLength {
+		return s
+	}
+	return s[:maxDebugBodyLength] + fmt.Sprintf("...(truncated, %d bytes total)", len(s))
+}
+
+// ResolveUserID builds the Tock user ID for a conversation ID.
+func (t *Client) ResolveUserID(conversationID string) string {
+	return t.cfg.ResolveUserID(conversationID)
 }
 
 // Ask sends question to the Tock web-connector and returns the structured response.
 // The URL is built from the configured namespace, bot and connector identifiers.
+// userID is the caller identifier sent to Tock; when empty it falls back to the configured UserID.
 // callHeaders provides per-call values for the extra headers declared in ExtraHeaders;
 // they override the default values from the configuration.
 // Only headers declared in ExtraHeaders are forwarded (unknown keys in callHeaders are ignored).
-func (t *Client) Ask(ctx context.Context, question string, callHeaders map[string]string) (*Response, error) {
+func (t *Client) Ask(ctx context.Context, question, userID string, callHeaders map[string]string) (result *Response, retErr error) {
+	start := time.Now()
+	defer func() {
+		attrs := metric.WithAttributes(attribute.String("operation", "ask"))
+		if t.durationHist != nil {
+			t.durationHist.Record(ctx, time.Since(start).Seconds(), attrs)
+		}
+		if retErr != nil && t.errCounter != nil {
+			t.errCounter.Add(ctx, 1, attrs)
+		}
+	}()
+
 	// Build the endpoint: <base_url>/io/<namespace>/<bot>/<connector>
 	url := fmt.Sprintf(
 		"%s/io/%s/%s/%s",
@@ -40,9 +97,17 @@ func (t *Client) Ask(ctx context.Context, question string, callHeaders map[strin
 		t.cfg.Connector,
 	)
 
-	body, err := json.Marshal(Query{Query: question, UserID: t.cfg.UserID})
+	if userID == "" {
+		userID = t.cfg.UserID
+	}
+
+	body, err := json.Marshal(Query{Query: question, UserID: userID})
 	if err != nil {
 		return nil, err
+	}
+
+	if t.debug {
+		log.Printf("[tock-client] request: POST %s body=%s", url, truncateForLog(string(body)))
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
@@ -87,6 +152,10 @@ func (t *Client) Ask(ctx context.Context, question string, callHeaders map[strin
 	if err != nil {
 		log.Printf("[tock-client] failed to read response body: %v", err)
 		return nil, err
+	}
+
+	if t.debug {
+		log.Printf("[tock-client] response: status=%d body=%s", resp.StatusCode, truncateForLog(string(raw)))
 	}
 
 	// Treat any non-2xx status as a hard error and surface the body for debugging.

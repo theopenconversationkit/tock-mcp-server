@@ -29,3 +29,51 @@ func TestServerConfig_ToolDescriptionFields(t *testing.T) {
 		t.Fatalf("expected InputQuestionDescription to contain 'Question technique', got %q", cfg.Server.InputQuestionDescription)
 	}
 }
+
+func TestServerConfig_DebugFromEnv(t *testing.T) {
+	t.Setenv("TOCK_MCP_SERVER_DEBUG", "true")
+
+	cfg, err := Load("../config.yaml")
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if !cfg.Server.Debug {
+		t.Fatalf("expected Server.Debug=true from environment, got false")
+	}
+}
+
+func TestTelemetryConfig_DefaultsAndStandardEnv(t *testing.T) {
+	cfg, err := Load("../config.yaml")
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.Telemetry.Enabled {
+		t.Fatalf("expected telemetry disabled by default")
+	}
+	if cfg.Telemetry.Endpoint != "http://localhost:4318" {
+		t.Fatalf("expected default endpoint, got %q", cfg.Telemetry.Endpoint)
+	}
+
+	t.Setenv("OTEL_SERVICE_NAME", "env-service")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
+	cfg, err = Load("../config.yaml")
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.Telemetry.ServiceName != "env-service" {
+		t.Fatalf("expected OTEL_SERVICE_NAME override, got %q", cfg.Telemetry.ServiceName)
+	}
+	if cfg.Telemetry.Endpoint != "http://collector:4318" {
+		t.Fatalf("expected OTEL_EXPORTER_OTLP_ENDPOINT override, got %q", cfg.Telemetry.Endpoint)
+	}
+
+	t.Setenv("TOCK_MCP_TELEMETRY_ENABLED", "true")
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+	cfg, err = Load("../config.yaml")
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.Telemetry.Enabled {
+		t.Fatalf("expected OTEL_SDK_DISABLED=true to disable telemetry")
+	}
+}

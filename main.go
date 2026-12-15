@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/theopenconversationkit/tock-mcp-server/api"
 	"github.com/theopenconversationkit/tock-mcp-server/config"
 	mcp_pkg "github.com/theopenconversationkit/tock-mcp-server/mcp"
+	"github.com/theopenconversationkit/tock-mcp-server/telemetry"
 	"github.com/theopenconversationkit/tock-mcp-server/tock"
 )
 
@@ -32,8 +35,16 @@ func main() {
 		cfg.Server.Addr = ":8083"
 	}
 
+	// Initialize OpenTelemetry when enabled. Failures are non-fatal: the server
+	// keeps working without telemetry.
+	tel, err := telemetry.Setup(context.Background(), cfg.Telemetry)
+	if err != nil {
+		log.Printf("telemetry initialization failed, continuing without telemetry: %v", err)
+		tel = &telemetry.Providers{}
+	}
+
 	// Create Tock client.
-	tockClient := tock.NewClient(cfg.Tock)
+	tockClient := tock.NewClient(cfg.Tock, cfg.Server.Debug)
 
 	// Create the MCP server instance with its name and version metadata.
 	server := mcp.NewServer(
@@ -53,7 +64,7 @@ func main() {
 	)
 
 	// Start the HTTP server.
-	if err := api.StartServer(
+	serverErr := api.StartServer(
 		handler,
 		cfg.Server,
 		cfg.Tock.BaseURL,
@@ -61,7 +72,16 @@ func main() {
 		cfg.Tock.Bot,
 		cfg.Tock.Connector,
 		cfg.OAuth,
-	); err != nil {
-		log.Fatal(err)
+	)
+
+	// Flush telemetry before exiting.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := tel.Shutdown(shutdownCtx); err != nil {
+		log.Printf("telemetry shutdown error: %v", err)
+	}
+
+	if serverErr != nil {
+		log.Fatal(serverErr)
 	}
 }

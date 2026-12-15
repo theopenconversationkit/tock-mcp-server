@@ -84,7 +84,9 @@ config:
     namespace: "app"
     bot: "howtonet"
     connector: "howtonetweb"
-    user_id: "mcp-user-001"
+    # Prefix for the per-conversation user ID sent to Tock.
+    # The legacy user_id is used as prefix when prefix_user_id is omitted.
+    prefix_user_id: "mcp-user-001"
     # Max time to wait for a Tock API response (Go duration format: "5s", "1m30s", …).
     # Must be lower than server.write_timeout to allow the MCP server
     # to return a proper error response before the connection is cut.
@@ -95,6 +97,7 @@ config:
     tool_name: "ask_tock"
     tool_description: "Ask a question to the Tock documentary chatbot (RAG). Returns the text response and links to source documents."
     input_question_description: "Question to ask the Tock chatbot (RAG). Include context, error messages, version, environment, or desired objective if available."
+    debug: false
     # HTTP server timeouts (Go duration format: "5s", "1m30s", …).
     # Leave empty to use server defaults: 5s / 15s / 30s / 60s / 10s.
     read_header_timeout: ""
@@ -119,6 +122,14 @@ config:
     # Scopes that must appear in the token's "scope" claim.
     # Leave empty to skip scope verification. Example: ["read", "write"]
     required_scopes: []
+
+  # OpenTelemetry OTLP/HTTP (traces and metrics) — disabled by default.
+  telemetry:
+    enabled: false
+    service_name: "tock-mcp-server"
+    endpoint: "http://localhost:4318"
+    insecure: true
+    sample_ratio: 1.0
 
 trustStore:
   enabled: false

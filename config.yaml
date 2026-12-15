@@ -7,8 +7,11 @@ tock:
   bot: "howtonet"
   # Web-connector identifier
   connector: "howtonetweb"
-  # User ID sent to Tock with every request
-  user_id: "mcp-user-001"
+  # Prefix for the per-conversation user ID sent to Tock:
+  # "<prefix_user_id>-<conversation_id>".
+  prefix_user_id: "mcp-user-001"
+  # Legacy fixed user ID, used as the prefix when prefix_user_id is omitted.
+  # user_id: "mcp-user-001"
   # Optional extra HTTP headers forwarded to the Tock web-connector.
   # The value is the default used when the MCP caller does not provide one.
   # Leave empty ("") to make the header optional with no default.
@@ -30,6 +33,8 @@ server:
   # This guides the AI on what to include in the question.
   # Leave empty to use the built-in default.
   input_question_description: "Question to ask the Tock chatbot (RAG). Include context, error messages, version, environment, or desired objective if available."
+  # Enable verbose debug logs (tool questions/answers and Tock HTTP requests/responses).
+  debug: false
   # HTTP server timeouts. Use Go duration format (e.g. "5s", "1m30s").
   # These fields are optional — sensible defaults are applied when omitted.
   # read_header_timeout: "5s"   # default: 5s
@@ -41,6 +46,8 @@ server:
 # OAuth 2.1 Resource Server configuration.
 # When enabled, the /mcp endpoint requires a valid Bearer token.
 # The /health endpoint is never protected.
+# Recommended in production when the server is exposed outside the cluster:
+# set enabled, audience and required_scopes to restrict access.
 oauth:
   # Set to true to enable OAuth 2.1 token validation on /mcp.
   enabled: false
@@ -56,4 +63,15 @@ oauth:
   # Scopes that must be present in the token's "scope" claim.
   # Leave empty to skip scope verification.
   required_scopes: []
+
+# OpenTelemetry OTLP/HTTP telemetry (traces and metrics).
+# Disabled by default. Standard OTEL_* environment variables
+# (OTEL_SERVICE_NAME, OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SDK_DISABLED)
+# override these values.
+telemetry:
+  enabled: false
+  service_name: "tock-mcp-server"
+  endpoint: "http://localhost:4318"
+  insecure: true
+  sample_ratio: 1.0
 

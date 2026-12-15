@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/theopenconversationkit/tock-mcp-server/config"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 // StartServer creates and starts the MCP HTTP server with the given handler.
@@ -39,8 +40,14 @@ func StartServer(handler http.Handler, serverCfg config.ServerConfig, tockBaseUR
 	// Apply OAuth middleware on the /mcp endpoint (no-op when OAuth is disabled).
 	protected := oauthMiddleware(logged)
 
+	// Instrument the /mcp endpoint with OpenTelemetry HTTP server spans and metrics.
+	// No request body or header is recorded by the instrumentation.
+	instrumented := otelhttp.NewHandler(protected, "mcp", otelhttp.WithSpanNameFormatter(
+		func(_ string, r *http.Request) string { return r.Method + " /mcp" },
+	))
+
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", protected)
+	mux.Handle("/mcp", instrumented)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
