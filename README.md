@@ -54,8 +54,11 @@ tock:
   bot: "howtonet"
   # Web-connector identifier
   connector: "web"
-  # User ID sent to Tock with every request
-  user_id: "mcp-user-001"
+  # Prefix for the per-conversation user ID sent to Tock:
+  # "<prefix_user_id>-<conversation_id>".
+  prefix_user_id: "mcp-user-001"
+  # Legacy fixed user ID, used as the prefix when prefix_user_id is omitted.
+  # user_id: "mcp-user-001"
   # Optional extra HTTP headers forwarded to the Tock web-connector.
   # The value is the default used when the MCP caller does not provide one.
   # Leave empty ("") to make the header optional with no default.
@@ -76,6 +79,8 @@ server:
   # Description of the "question" parameter expected by the tool.
   # This text guides the AI on what information to include in the question for better answers.
   input_question_description: "Question about Tock. Include context, error messages, version, environment or goal if available."
+  # Enable verbose debug logs (tool questions/answers and Tock HTTP requests/responses).
+  debug: false
   # HTTP server timeouts (Go duration format: "5s", "1m30s", …).
   # All fields are optional — the values below are the defaults.
   # read_header_timeout: "5s"
@@ -87,6 +92,8 @@ server:
 # OAuth 2.1 Resource Server (optional).
 # When enabled, every request to /mcp must carry a valid Bearer token.
 # The /health endpoint is never protected.
+# Recommended in production when exposed externally: enable OAuth and set
+# audience and required_scopes to restrict access.
 oauth:
   enabled: false
   # Token issuer (iss claim). Also used for OIDC Discovery when jwks_url is empty.
@@ -102,6 +109,25 @@ oauth:
   # Leave empty to skip scope verification.
   required_scopes: []
 ```
+
+### OpenTelemetry
+
+The server can export traces and metrics over OTLP/HTTP. It is disabled by default.
+
+```yaml
+telemetry:
+  enabled: false
+  service_name: "tock-mcp-server"
+  endpoint: "http://localhost:4318"
+  insecure: true
+  sample_ratio: 1.0
+```
+
+Standard OpenTelemetry environment variables take precedence:
+`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, and `OTEL_SDK_DISABLED=true`.
+`TOCK_MCP_TELEMETRY_*` variables are also supported (e.g. `TOCK_MCP_TELEMETRY_ENABLED=true`).
+
+Instrumentation covers HTTP requests on `/mcp`, MCP tool calls, and outbound HTTP calls to Tock, with W3C `traceparent` propagation. Questions, answers, headers, and tokens are never recorded in telemetry attributes.
 
 > **Tip:** Customise `tool_name` and `tool_description` to match the domain of your Tock bot so that AI assistants can better decide when to invoke the tool.
 
@@ -152,8 +178,8 @@ tock:
   bot: "howtonet"
   # Web-connector identifier
   connector: "web"
-  # User ID sent to Tock with every request
-  user_id: "mcp-user-001"
+  # Prefix for the per-conversation user ID sent to Tock
+  prefix_user_id: "mcp-user-001"
 
 server:
   # HTTP listen address of the MCP server
@@ -162,6 +188,8 @@ server:
   tool_name: "ask_tock"
   tool_description: "Ask a question to the Tock documentary chatbot (RAG). Returns the text response and links to source documents."
   input_question_description: "Question about Tock. Include context, error messages, version, environment or goal if available."
+  # Enable verbose debug logs (tool questions/answers and Tock HTTP requests/responses).
+  debug: false
   # HTTP timeouts are optional — uncomment to override defaults
   # read_header_timeout: "5s"
   # read_timeout: "15s"
@@ -175,6 +203,14 @@ server:
 #   issuer: "https://auth.example.com/realms/my-realm"
 #   audience: "tock-mcp-server"
 #   required_scopes: []
+
+# OpenTelemetry OTLP/HTTP — optional, disabled by default
+# telemetry:
+#   enabled: true
+#   service_name: "tock-mcp-server"
+#   endpoint: "http://otel-collector:4318"
+#   insecure: true
+#   sample_ratio: 1.0
 ```
 
 ```bash
@@ -222,7 +258,7 @@ data:
       namespace: "app"
       bot: "howtonet"
       connector: "howtonetweb"
-      user_id: "mcp-user-001"
+      prefix_user_id: "mcp-user-001"
     server:
       addr: ":8083"
       tool_name: "ask_tock"
@@ -290,7 +326,7 @@ config:
     namespace: "app"
     bot: "my-bot"
     connector: "web"
-    user_id: "mcp-prod"
+    prefix_user_id: "mcp-prod"
   server:
     tool_name: "ask_tock"
     tool_description: "Ask a question to the Tock documentary chatbot (RAG). Returns the text response and links to source documents."

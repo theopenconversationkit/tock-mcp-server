@@ -2,14 +2,46 @@ package mcp
 
 import (
 	"context"
-	"fmt"
+	crand "crypto/rand"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/theopenconversationkit/tock-mcp-server/config"
 	"github.com/theopenconversationkit/tock-mcp-server/tock"
 )
+
+// sanitizeHeaders returns a copy of headers with sensitive values masked.
+// It is used for debug logs so credentials are not written in clear text.
+func sanitizeHeaders(headers map[string]string) map[string]string {
+	if headers == nil {
+		return nil
+	}
+	sensitive := map[string]bool{
+		"authorization":       true,
+		"proxy-authorization": true,
+		"cookie":              true,
+		"set-cookie":          true,
+		"x-api-key":           true,
+		"api-key":             true,
+	}
+	sanitized := make(map[string]string, len(headers))
+	for name, value := range headers {
+		if sensitive[strings.ToLower(strings.TrimSpace(name))] {
+			sanitized[name] = "[REDACTED]"
+			continue
+		}
+		sanitized[name] = value
+	}
+	return sanitized
+}
 
 // RegisterTool registers the ask_tock tool on the given MCP server.
 // It uses the provided Tock client to query the Tock API and formats responses as Markdown.
@@ -49,6 +81,18 @@ func RegisterTool(server *mcp.Server, tockClient *tock.Client, serverCfg config.
 		"additionalProperties": false,
 	}
 
+	tracer := otel.Tracer("github.com/theopenconversationkit/tock-mcp-server/mcp")
+	meter := otel.Meter("github.com/theopenconversationkit/tock-mcp-server/mcp")
+	toolCalls, _ := meter.Int64Counter(
+		"mcp.tool.calls",
+		metric.WithDescription("Number of MCP tool calls."),
+	)
+	toolDuration, _ := meter.Float64Histogram(
+		"mcp.tool.duration",
+		metric.WithUnit("s"),
+		metric.WithDescription("Duration of MCP tool calls."),
+	)
+
 	// Register the ask_tock tool: takes a question string and returns the
 	// Tock RAG answer formatted as Markdown text.
 	mcp.AddTool(
@@ -64,7 +108,28 @@ func RegisterTool(server *mcp.Server, tockClient *tock.Client, serverCfg config.
 			},
 		},
 		func(ctx context.Context, req *mcp.CallToolRequest, args AskTockArgs) (*mcp.CallToolResult, any, error) {
+			start := time.Now()
+			ctx, span := tracer.Start(ctx, "mcp.tool."+toolName, trace.WithAttributes(
+				attribute.String("mcp.tool.name", toolName),
+			))
+			status := "success"
+			defer func() {
+				span.End()
+				attrs := metric.WithAttributes(
+					attribute.String("mcp.tool.name", toolName),
+					attribute.String("status", status),
+				)
+				if toolDuration != nil {
+					toolDuration.Record(ctx, time.Since(start).Seconds(), attrs)
+				}
+				if toolCalls != nil {
+					toolCalls.Add(ctx, 1, attrs)
+				}
+			}()
+
 			if strings.TrimSpace(args.Question) == "" {
+				status = "error"
+				span.SetStatus(codes.Error, "empty_question")
 				return &mcp.CallToolResult{
 					IsError: true,
 					Content: []mcp.Content{
@@ -73,15 +138,29 @@ func RegisterTool(server *mcp.Server, tockClient *tock.Client, serverCfg config.
 				}, nil, nil
 			}
 
-			log.Printf("[ask_tock] question: %q headers: %v", args.Question, args.Headers)
+			conversationID := ""
+			if req.Session != nil {
+				conversationID = req.Session.ID()
+			}
+			if conversationID == "" {
+				// Clients without a persistent MCP session get a unique ID per request.
+				conversationID = crand.Text()
+			}
+			userID := tockClient.ResolveUserID(conversationID)
+
+			if serverCfg.Debug {
+				log.Printf("[ask_tock] user_id: %q question: %q headers: %v", userID, args.Question, sanitizeHeaders(args.Headers))
+			}
 
 			// Créer un contexte avec un timeout explicite pour l'appel Tock,
 			// car le WriteTimeout du serveur HTTP ne cancel pas le ctx du handler.
 			//tockCtx, cancel := context.WithTimeout(ctx, serverCfg.WriteTimeout)
 			//defer cancel()
 
-			tockResp, err := tockClient.Ask(ctx, args.Question, args.Headers)
+			tockResp, err := tockClient.Ask(ctx, args.Question, userID, args.Headers)
 			if err != nil {
+				status = "error"
+				span.SetStatus(codes.Error, "tock_error")
 				if ctx.Err() == context.DeadlineExceeded || ctx.Err() == context.Canceled {
 					log.Printf("[ask_tock] timeout: Tock API did not respond within %s", serverCfg.WriteTimeout)
 				} else {
@@ -90,13 +169,15 @@ func RegisterTool(server *mcp.Server, tockClient *tock.Client, serverCfg config.
 				return &mcp.CallToolResult{
 					IsError: true,
 					Content: []mcp.Content{
-						&mcp.TextContent{Text: fmt.Sprintf("Tock error: %v", err)},
+						&mcp.TextContent{Text: "Tock error: unable to retrieve an answer from Tock."},
 					},
 				}, nil, nil
 			}
 
 			formatted := tock.FormatResponse(tockResp)
-			log.Printf("[ask_tock] response: %q", formatted)
+			if serverCfg.Debug {
+				log.Printf("[ask_tock] response: %q", formatted)
+			}
 
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{

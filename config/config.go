@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -10,13 +11,33 @@ import (
 
 // TockConfig holds the connection parameters for the Tock web-connector API.
 type TockConfig struct {
-	BaseURL      string            `mapstructure:"base_url"`      // Base URL of the Tock instance, without trailing slash.
-	Namespace    string            `mapstructure:"namespace"`     // Tock namespace (usually the organisation name).
-	Bot          string            `mapstructure:"bot"`           // Bot identifier within the namespace.
-	Connector    string            `mapstructure:"connector"`     // Web-connector identifier exposed by the bot.
-	UserID       string            `mapstructure:"user_id"`       // User ID sent to Tock with every request.
-	ExtraHeaders map[string]string `mapstructure:"extra_headers"` // Optional HTTP headers forwarded to Tock (name → default value; empty string means no default).
-	Timeout      time.Duration     `mapstructure:"timeout"`       // Max time to wait for a Tock API response. Default: 25s.
+	BaseURL      string            `mapstructure:"base_url"`       // Base URL of the Tock instance, without trailing slash.
+	Namespace    string            `mapstructure:"namespace"`      // Tock namespace (usually the organisation name).
+	Bot          string            `mapstructure:"bot"`            // Bot identifier within the namespace.
+	Connector    string            `mapstructure:"connector"`      // Web-connector identifier exposed by the bot.
+	UserID       string            `mapstructure:"user_id"`        // Legacy fixed user ID, also used as the prefix when PrefixUserID is empty.
+	PrefixUserID string            `mapstructure:"prefix_user_id"` // Prefix for the per-conversation user ID sent to Tock.
+	ExtraHeaders map[string]string `mapstructure:"extra_headers"`  // Optional HTTP headers forwarded to Tock (name → default value; empty string means no default).
+	Timeout      time.Duration     `mapstructure:"timeout"`        // Max time to wait for a Tock API response. Default: 25s.
+}
+
+// ResolveUserID builds the Tock user ID for a conversation.
+// The user ID is "<prefix>-<conversationID>".
+// The prefix is PrefixUserID when set, otherwise UserID (backward compatibility).
+// If the prefix is empty, the conversation ID alone is returned.
+func (c TockConfig) ResolveUserID(conversationID string) string {
+	prefix := strings.TrimSpace(c.PrefixUserID)
+	if prefix == "" {
+		prefix = strings.TrimSpace(c.UserID)
+	}
+	switch {
+	case prefix == "":
+		return conversationID
+	case conversationID == "":
+		return prefix
+	default:
+		return prefix + "-" + conversationID
+	}
 }
 
 // ServerConfig holds the HTTP server parameters.
@@ -30,6 +51,7 @@ type ServerConfig struct {
 	WriteTimeout             time.Duration `mapstructure:"write_timeout"`              // Max time to write the response. Default: 30s.
 	IdleTimeout              time.Duration `mapstructure:"idle_timeout"`               // Max keep-alive idle time. Default: 60s.
 	ShutdownTimeout          time.Duration `mapstructure:"shutdown_timeout"`           // Graceful shutdown deadline. Default: 10s.
+	Debug                    bool          `mapstructure:"debug"`                      // Enable verbose debug logs (tool questions/answers and Tock HTTP exchanges). Default: false.
 }
 
 // OAuthConfig holds the OAuth 2.1 Resource Server parameters.
@@ -42,11 +64,21 @@ type OAuthConfig struct {
 	RequiredScopes []string `mapstructure:"required_scopes"` // Scopes that must be present in the token's "scope" claim.
 }
 
+// TelemetryConfig holds the OpenTelemetry OTLP/HTTP export parameters.
+type TelemetryConfig struct {
+	Enabled     bool    `mapstructure:"enabled"`      // Enable OpenTelemetry traces and metrics. Default: false.
+	ServiceName string  `mapstructure:"service_name"` // service.name resource attribute.
+	Endpoint    string  `mapstructure:"endpoint"`     // OTLP/HTTP collector endpoint URL, e.g. "http://localhost:4318".
+	Insecure    bool    `mapstructure:"insecure"`     // Disable TLS for the OTLP exporter. Default: true.
+	SampleRatio float64 `mapstructure:"sample_ratio"` // Trace sampling ratio between 0 and 1. Default: 1.0.
+}
+
 // Config is the top-level configuration structure loaded using Viper.
 type Config struct {
-	Tock   TockConfig   `mapstructure:"tock"`
-	Server ServerConfig `mapstructure:"server"`
-	OAuth  OAuthConfig  `mapstructure:"oauth"`
+	Tock      TockConfig      `mapstructure:"tock"`
+	Server    ServerConfig    `mapstructure:"server"`
+	OAuth     OAuthConfig     `mapstructure:"oauth"`
+	Telemetry TelemetryConfig `mapstructure:"telemetry"`
 }
 
 // Load reads and parses the configuration file at path using Viper.
@@ -80,6 +112,8 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 
+	applyStandardOTelEnv(&cfg)
+
 	return &cfg, nil
 }
 
@@ -108,7 +142,23 @@ func LoadWithDefaults(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 
+	applyStandardOTelEnv(&cfg)
+
 	return &cfg, nil
+}
+
+// applyStandardOTelEnv applies standard OpenTelemetry environment variables
+// over telemetry configuration values. OTEL_SDK_DISABLED disables telemetry.
+func applyStandardOTelEnv(cfg *Config) {
+	if v := os.Getenv("OTEL_SERVICE_NAME"); v != "" {
+		cfg.Telemetry.ServiceName = v
+	}
+	if v := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"); v != "" {
+		cfg.Telemetry.Endpoint = v
+	}
+	if strings.EqualFold(os.Getenv("OTEL_SDK_DISABLED"), "true") {
+		cfg.Telemetry.Enabled = false
+	}
 }
 
 // setDefaults configures sensible default values for all config keys.
@@ -118,6 +168,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("tock.bot", "")
 	v.SetDefault("tock.connector", "web_connector")
 	v.SetDefault("tock.user_id", "mcp-user")
+	v.SetDefault("tock.prefix_user_id", "")
 	v.SetDefault("tock.extra_headers", map[string]interface{}{})
 	v.SetDefault("server.addr", ":8083")
 	v.SetDefault("server.tool_name", "ask_tock")
@@ -128,10 +179,16 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("server.write_timeout", 30*time.Second)
 	v.SetDefault("server.idle_timeout", 60*time.Second)
 	v.SetDefault("server.shutdown_timeout", 10*time.Second)
+	v.SetDefault("server.debug", false)
 	v.SetDefault("oauth.enabled", false)
 	v.SetDefault("oauth.issuer", "")
 	v.SetDefault("oauth.jwks_url", "")
 	v.SetDefault("oauth.audience", "")
 	v.SetDefault("oauth.required_scopes", []string{})
 	v.SetDefault("tock.timeout", 25*time.Second)
+	v.SetDefault("telemetry.enabled", false)
+	v.SetDefault("telemetry.service_name", "tock-mcp-server")
+	v.SetDefault("telemetry.endpoint", "http://localhost:4318")
+	v.SetDefault("telemetry.insecure", true)
+	v.SetDefault("telemetry.sample_ratio", 1.0)
 }

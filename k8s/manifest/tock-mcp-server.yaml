@@ -9,7 +9,7 @@ data:
       namespace: "app"
       bot: "howtonet"
       connector: "web"
-      user_id: "mcp-user-001"
+      prefix_user_id: "mcp-user-001"
     server:
       addr: ":8083"
 ---
