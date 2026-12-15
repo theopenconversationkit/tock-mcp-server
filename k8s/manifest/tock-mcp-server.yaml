@@ -9,9 +9,29 @@ data:
       namespace: "app"
       bot: "howtonet"
       connector: "web"
+      # Prefix for the per-conversation user ID sent to Tock.
+      # Legacy user_id is used as prefix when prefix_user_id is omitted.
       prefix_user_id: "mcp-user-001"
+      # user_id: "mcp-user-001"
     server:
       addr: ":8083"
+      tool_name: "ask_tock"
+      debug: false
+    # OAuth 2.1 Resource Server — disabled by default.
+    # Recommended in production: enable OAuth and set audience and required_scopes.
+    oauth:
+      enabled: false
+      issuer: ""
+      jwks_url: ""
+      audience: ""
+      required_scopes: []
+    # OpenTelemetry OTLP/HTTP traces and metrics — disabled by default.
+    telemetry:
+      enabled: false
+      service_name: "tock-mcp-server"
+      endpoint: "http://localhost:4318"
+      insecure: true
+      sample_ratio: 1.0
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -27,22 +47,42 @@ spec:
       labels:
         app: tock-mcp-server
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
       containers:
         - name: tock-mcp-server
-          image: ghcr.io/theopenconversationkit/tock-mcp-server:v0.6.0
+          image: ghcr.io/theopenconversationkit/tock-mcp-server:v0.9.0
           args: ["-config", "/config/config.yaml", "-addr", ":8083"]
           ports:
-            - containerPort: 8083
+            - name: http
+              containerPort: 8083
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
           livenessProbe:
             httpGet:
               path: /health
-              port: 8083
+              port: http
             initialDelaySeconds: 5
             periodSeconds: 30
           readinessProbe:
             httpGet:
               path: /health
-              port: 8083
+              port: http
             initialDelaySeconds: 3
             periodSeconds: 10
           volumeMounts:
@@ -64,5 +104,4 @@ spec:
   ports:
     - name: http
       port: 8083
-      targetPort: 8083
-
+      targetPort: http

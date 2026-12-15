@@ -2,8 +2,8 @@ apiVersion: v2
 name: tock-mcp-server
 description: Helm chart for the Tock MCP Server (web-connector bridge)
 type: application
-version: 0.7.3
-appVersion: "0.8.0"
+version: 0.7.4
+appVersion: "0.9.0"
 keywords:
   - tock
   - mcp

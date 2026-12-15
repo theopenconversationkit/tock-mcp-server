@@ -4,7 +4,7 @@ Helm chart for the **Tock MCP Server** — a [Model Context Protocol](https://mo
 
 | Chart version | App version | Image |
 |---------------|-------------|---|
-| 0.7.3         | 0.8.0       | `ghcr.io/theopenconversationkit/tock-mcp-server` |
+| 0.7.4         | 0.9.0       | `ghcr.io/theopenconversationkit/tock-mcp-server` |
 
 ---
 
@@ -22,14 +22,14 @@ Helm chart for the **Tock MCP Server** — a [Model Context Protocol](https://mo
 ```bash
 # From local checkout
 helm install tock-mcp ./k8s/chart \
-  --set image.tag=v0.7.1 \
+  --set image.tag=v0.9.0 \
   --set config.tock.base_url=https://your-tock-instance
 ```
 
 ```bash
 # Dry-run / preview
 helm install tock-mcp ./k8s/chart --dry-run --debug \
-  --set image.tag=v0.7.1
+  --set image.tag=v0.9.0
 ```
 
 ---
@@ -43,7 +43,7 @@ All parameters are set in [`values.yaml`](values.yaml) and can be overridden wit
 | Parameter | Description | Default |
 |---|---|---|
 | `image.repository` | Container image | `ghcr.io/theopenconversationkit/tock-mcp-server` |
-| `image.tag` | Image tag (empty = Chart `appVersion`) | `""` |
+| `image.tag` | Image tag (empty = Chart `appVersion`) | `latest` |
 | `image.pullPolicy` | Pull policy | `IfNotPresent` |
 | `imagePullSecrets` | Pull secrets for private registries | `[]` |
 | `replicaCount` | Number of replicas | `1` |
@@ -58,12 +58,14 @@ Injected as a `ConfigMap` mounted at `/config/config.yaml` inside the container.
 | `config.tock.namespace`   | Tock namespace                                                    | `app`                                                                                                            |
 | `config.tock.bot`         | Bot name                                                          | `howtonet`                                                                                                       |
 | `config.tock.connector`   | Web-connector identifier                                          | `howtonetweb`                                                                                                    |
-| `config.tock.user_id`     | User ID sent to Tock                                              | `mcp-user-001`                                                                                                   |
+| `config.tock.prefix_user_id` | Prefix for the per-conversation user ID sent to Tock (`<prefix>-<conversation_id>`) | `mcp-user-001`                                                                                              |
+| `config.tock.user_id`     | Legacy fixed user ID, used as prefix when `prefix_user_id` is empty | `""`                                                                                                            |
 | `config.tock.timeout`     | Max time to wait for a Tock API response. Must be lower than `write_timeout`. Go duration format. | `""` → `25s`                                                                                |
 | `config.server.addr`      | HTTP listen address                                               | `:8083`                                                                                                          |
 | `config.server.tool_name` | MCP tool name for defined connector                               | `ask_tock`                                                                                                       |
 | `config.server.tool_description` | Highly detailed description guiding Agent when to use the tool... | `Ask a question to the Tock documentary chatbot (RAG). Returns the text response and links to source documents.` |
 | `config.server.input_question_description` | Detailed guidance on what to include in the question...           | `Question to ask the Tock chatbot (RAG). Include context, error messages, version, environment, or desired objective if available` |
+| `config.server.debug`     | Enable verbose debug logs (tool questions/answers and Tock HTTP exchanges) | `false`                                                                                                   |
 
 ### Server timeouts
 
@@ -88,6 +90,18 @@ When `config.oauth.enabled` is `true`, every request to `/mcp` must carry a vali
 | `config.oauth.jwks_url` | `""` | Explicit JWKS endpoint URL (overrides OIDC Discovery) |
 | `config.oauth.audience` | `""` | Expected `aud` claim — leave empty to skip |
 | `config.oauth.required_scopes` | `[]` | Scopes that must appear in the token's `scope` claim |
+
+### OpenTelemetry (OTLP/HTTP)
+
+Traces and metrics export is disabled by default. When enabled, the server exposes OTLP/HTTP traces and metrics to the configured collector. Standard `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_SDK_DISABLED` environment variables override these values.
+
+| Parameter | Default | Description |
+|---|---|---|
+| `config.telemetry.enabled` | `false` | Enable OpenTelemetry traces and metrics |
+| `config.telemetry.service_name` | `tock-mcp-server` | `service.name` resource attribute |
+| `config.telemetry.endpoint` | `http://localhost:4318` | OTLP/HTTP collector base URL (`/v1/traces` and `/v1/metrics` are appended) |
+| `config.telemetry.insecure` | `true` | Disable TLS for the OTLP exporter |
+| `config.telemetry.sample_ratio` | `1.0` | Trace sampling ratio between `0` and `1` |
 
 ### Service
 
@@ -156,7 +170,7 @@ trustStore:
 
 ```bash
 helm install tock-mcp ./k8s/chart \
-  --set image.tag=v0.6.0 \
+  --set image.tag=v0.9.0 \
   --set config.tock.base_url=https://tock.my-company.com \
   --set config.tock.namespace=myns \
   --set config.tock.bot=mybot \
@@ -167,7 +181,7 @@ helm install tock-mcp ./k8s/chart \
 
 ```bash
 helm install tock-mcp ./k8s/chart \
-  --set image.tag=v0.6.0 \
+  --set image.tag=v0.9.0 \
   --set ingress.enabled=true \
   --set ingress.className=nginx \
   --set "ingress.annotations.cert-manager\.io/cluster-issuer=letsencrypt-prod" \
@@ -188,7 +202,7 @@ helm install tock-mcp ./k8s/chart -f values-prod.yaml
 
 ```yaml
 image:
-  tag: v0.6.0
+  tag: v0.9.0
 
 config:
   tock:
@@ -196,18 +210,29 @@ config:
     namespace: "prod-ns"
     bot: "prod-bot"
     connector: "prod-connector"
-    user_id: "mcp-prod"
+    prefix_user_id: "mcp-prod"
+    # Legacy fixed user ID (used as prefix only if prefix_user_id is empty)
+    # user_id: "mcp-prod"
   server:
     addr: ":8083"
+    # Enable verbose debug logs only for troubleshooting (may log sensitive data)
+    # debug: false
     # Optional: override default HTTP timeouts
     # write_timeout: "60s"
     # shutdown_timeout: "30s"
-  # Optional: enable OAuth 2.1 Bearer token validation
+  # Optional: enable OAuth 2.1 Bearer token validation (recommended in production)
   # oauth:
   #   enabled: true
   #   issuer: "https://auth.my-company.com/realms/prod"
   #   audience: "tock-mcp-server"
   #   required_scopes: ["read"]
+  # Optional: OpenTelemetry OTLP/HTTP traces and metrics
+  # telemetry:
+  #   enabled: true
+  #   service_name: "tock-mcp-server"
+  #   endpoint: "http://otel-collector:4318"
+  #   insecure: true
+  #   sample_ratio: 1.0
 
 ingress:
   enabled: true
@@ -231,7 +256,7 @@ ingress:
 
 ```bash
 helm upgrade tock-mcp ./k8s/chart \
-  --set image.tag=v0.6.0
+  --set image.tag=v0.9.0
 ```
 
 > **Note:** When `config.*` values change, the Deployment automatically rolls out thanks to the `checksum/config` annotation. If you update the CA Secret content, restart the pod to reload the trust store.
